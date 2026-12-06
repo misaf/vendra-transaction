@@ -22,8 +22,8 @@ final class TransactionMetadataFactory extends Factory
     {
         return [
             'transaction_id' => Transaction::factory(),
-            'key_name'       => fake()->shuffleString('abcdefghijklmnopqrstuvwxyz'),
-            'key_value'      => fake()->shuffleString('abcdefghijklmnopqrstuvwxyz'),
+            'key_name' => fake()->unique()->word(),
+            'key_value' => fake()->word(),
         ];
     }
 }

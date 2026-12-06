@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets;
 
+use Filament\Support\Icons\Heroicon;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
 use Flowframe\Trend\Trend;
-use Flowframe\Trend\TrendValue;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Number;
-use Misaf\VendraTransaction\Models\Transaction;
+use Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets\Concerns\MapsTrendChart;
+use Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets\Concerns\QueriesRecordTransactions;
 
 final class TransactionDepositOverviewWidget extends StatsOverviewWidget
 {
+    use MapsTrendChart;
+    use QueriesRecordTransactions;
+
     public ?Model $record = null;
 
     /**
@@ -23,6 +26,8 @@ final class TransactionDepositOverviewWidget extends StatsOverviewWidget
     protected int|string|array $columnSpan = [
         'sm' => 1,
     ];
+
+    protected ?string $pollingInterval = null;
 
     protected function getColumns(): int
     {
@@ -49,21 +54,18 @@ final class TransactionDepositOverviewWidget extends StatsOverviewWidget
         $startOfWeek = now()->startOfWeek(6);
         $endOfWeek = now()->endOfWeek();
 
-        $depositTransactionStats = Trend::query(Transaction::query()->deposit()->approved()
-            ->when($this->record, fn(Builder $builder) => $builder->where('user_id', $this->record->id)))
+        $depositTransactionStats = Trend::query($this->transactions()->deposit()->approved())
             ->between($startOfWeek, $endOfWeek)
             ->perDay()
             ->sum('amount');
 
-        $totalDepositAmount = (int) Transaction::query()->deposit()->approved()
-            ->when($this->record, fn(Builder $builder) => $builder->where('user_id', $this->record->id))
-            ->sum('amount');
+        $totalDepositAmount = (int) $this->transactions()->deposit()->approved()->sum('amount');
 
         $transactionDeposit = Stat::make('deposit_transaction_stats', Number::format($totalDepositAmount))
             ->label(__('vendra-transaction::widgets.deposit_transaction_stats'))
             ->description(__('vendra-transaction::widgets.deposit_transaction_stats_description'))
-            ->descriptionIcon('heroicon-m-arrow-trending-up')
-            ->chart($depositTransactionStats->map(fn(TrendValue $value) => $value->aggregate)->toArray())
+            ->descriptionIcon(Heroicon::ArrowTrendingUp)
+            ->chart($this->chartValues($depositTransactionStats))
             ->color('primary');
 
         return [$transactionDeposit];

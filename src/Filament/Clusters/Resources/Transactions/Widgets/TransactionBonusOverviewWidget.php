@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets;
 
+use Filament\Support\Icons\Heroicon;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
 use Flowframe\Trend\Trend;
-use Flowframe\Trend\TrendValue;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Number;
-use Misaf\VendraTransaction\Models\Transaction;
+use Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets\Concerns\MapsTrendChart;
+use Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets\Concerns\QueriesRecordTransactions;
 
 final class TransactionBonusOverviewWidget extends StatsOverviewWidget
 {
+    use MapsTrendChart;
+    use QueriesRecordTransactions;
+
     public ?Model $record = null;
 
     /**
@@ -23,6 +26,8 @@ final class TransactionBonusOverviewWidget extends StatsOverviewWidget
     protected int|string|array $columnSpan = [
         'sm' => 1,
     ];
+
+    protected ?string $pollingInterval = null;
 
     protected function getColumns(): int
     {
@@ -49,21 +54,18 @@ final class TransactionBonusOverviewWidget extends StatsOverviewWidget
         $startOfWeek = now()->startOfWeek(6);
         $endOfWeek = now()->endOfWeek();
 
-        $bonusTransactionStats = Trend::query(Transaction::query()->bonus()->approved()
-            ->when($this->record, fn(Builder $builder) => $builder->where('user_id', $this->record->id)))
+        $bonusTransactionStats = Trend::query($this->transactions()->bonus()->approved())
             ->between($startOfWeek, $endOfWeek)
             ->perDay()
             ->sum('amount');
 
-        $totalBonusAmount = (int) Transaction::query()->bonus()->approved()
-            ->when($this->record, fn(Builder $builder) => $builder->where('user_id', $this->record->id))
-            ->sum('amount');
+        $totalBonusAmount = (int) $this->transactions()->bonus()->approved()->sum('amount');
 
         $transactionBonus = Stat::make('bonus_transaction_stats', Number::format($totalBonusAmount))
             ->label(__('vendra-transaction::widgets.bonus_transaction_stats'))
             ->description(__('vendra-transaction::widgets.bonus_transaction_stats_description'))
-            ->descriptionIcon('heroicon-m-arrow-trending-up')
-            ->chart($bonusTransactionStats->map(fn(TrendValue $value) => $value->aggregate)->toArray())
+            ->descriptionIcon(Heroicon::ArrowTrendingUp)
+            ->chart($this->chartValues($bonusTransactionStats))
             ->color('primary');
 
         return [$transactionBonus];

@@ -6,90 +6,187 @@ namespace Misaf\VendraTransaction\Models;
 
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Attributes\UseFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
+use Misaf\VendraSupport\Capabilities\HasOptionalTags;
 use Misaf\VendraSupport\Contracts\ShouldLogActivity;
-use Misaf\VendraSupport\Traits\BelongsToTenant;
+use Misaf\VendraSupport\Tenancy\BelongsToTenant;
 use Misaf\VendraTransaction\Database\Factories\TransactionFactory;
-use Misaf\VendraTransaction\Enums\TransactionStatusEnum;
 use Misaf\VendraTransaction\Enums\TransactionTypeEnum;
-use Misaf\VendraTransaction\Facades\TransactionService;
-use Misaf\VendraTransaction\Traits\BelongsToTransactionGateway;
-use Misaf\VendraTransaction\Traits\HasTransactionCheck;
-use Misaf\VendraTransaction\Traits\HasTransactionFee;
-use Misaf\VendraTransaction\Traits\HasTransactionMetadata;
-use Misaf\VendraTransaction\Traits\HasTransactionTransfer;
-use Misaf\VendraUser\Traits\BelongsToUser;
-use Spatie\Tags\HasTags;
+use Misaf\VendraTransaction\States\Approved;
+use Misaf\VendraTransaction\States\Declined;
+use Misaf\VendraTransaction\States\Failed;
+use Misaf\VendraTransaction\States\Pending;
+use Misaf\VendraTransaction\States\Processing;
+use Misaf\VendraTransaction\States\Review;
+use Misaf\VendraTransaction\States\TransactionState;
+use Spatie\ModelStates\HasStates;
 
 /**
+ * A money movement against a wallet, settled into the ledger once when approved.
+ *
+ * `amount` is unsigned minor units; the transaction type decides the sign.
+ *
  * @property int $id
- * @property int $tenant_id
+ * @property int|null $tenant_id
+ * @property int $wallet_id
  * @property int $transaction_gateway_id
- * @property int $user_id
+ * @property int|null $counterparty_wallet_id
  * @property TransactionTypeEnum $transaction_type
  * @property string $token
+ * @property string|null $idempotency_key
  * @property int $amount
- * @property TransactionStatusEnum $status
+ * @property TransactionState $status
  * @property Carbon $created_at
  * @property Carbon $updated_at
  * @property Carbon|null $deleted_at
  */
-#[Fillable(['transaction_gateway_id', 'user_id', 'transaction_type', 'token', 'amount', 'status'])]
-#[Hidden(['tenant_id'])]
+#[Fillable(['wallet_id', 'transaction_gateway_id', 'counterparty_wallet_id', 'transaction_type', 'token', 'idempotency_key', 'amount', 'status'])]
+#[Hidden(['tenant_id', 'idempotency_key', 'platform_idempotency_guard'])]
 #[UseFactory(TransactionFactory::class)]
 final class Transaction extends Model implements ShouldLogActivity
 {
     use BelongsToTenant;
-    use BelongsToTransactionGateway;
-    use BelongsToUser;
 
     /** @use HasFactory<TransactionFactory> */
     use HasFactory;
 
-    use HasTags;
-    use HasTransactionCheck;
-    use HasTransactionFee;
-    use HasTransactionMetadata;
-    use HasTransactionTransfer;
+    use HasOptionalTags;
+    use HasStates;
     use SoftDeletes;
 
-    /**
-     * @var array<string, string>
-     */
+    private const string TOKEN_CHARACTERS = '123456789';
+
+    private const int TOKEN_LENGTH = 20;
+
+    public const string TAG_TYPE = 'transaction';
+
     /**
      * @return array<string, string>
      */
     protected function casts(): array
     {
         return [
-            'id'                     => 'integer',
-            'tenant_id'              => 'integer',
+            'id' => 'integer',
+            'tenant_id' => 'integer',
+            'wallet_id' => 'integer',
             'transaction_gateway_id' => 'integer',
-            'user_id'                => 'integer',
-            'transaction_type'       => TransactionTypeEnum::class,
-            'token'                  => 'string',
-            'amount'                 => 'integer',
-            'status'                 => TransactionStatusEnum::class,
+            'counterparty_wallet_id' => 'integer',
+            'transaction_type' => TransactionTypeEnum::class,
+            'token' => 'string',
+            'idempotency_key' => 'string',
+            'amount' => 'integer',
+            'status' => TransactionState::class,
         ];
     }
 
     /**
-     * @var list<string>
+     * @return BelongsTo<Wallet, $this>
      */
+    public function wallet(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class);
+    }
 
     /**
-     * @var list<string>
+     * @return BelongsTo<Wallet, $this>
      */
+    public function counterpartyWallet(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class, 'counterparty_wallet_id');
+    }
+
+    /**
+     * @return BelongsTo<TransactionGateway, $this>
+     */
+    public function transactionGateway(): BelongsTo
+    {
+        return $this->belongsTo(TransactionGateway::class);
+    }
+
+    /**
+     * @return HasOne<TransactionFee, $this>
+     */
+    public function transactionFee(): HasOne
+    {
+        return $this->hasOne(TransactionFee::class);
+    }
+
+    /**
+     * @return HasMany<TransactionMetadata, $this>
+     */
+    public function transactionMetadatas(): HasMany
+    {
+        return $this->hasMany(TransactionMetadata::class);
+    }
+
+    /**
+     * @return MorphMany<LedgerEntry, $this>
+     */
+    public function ledgerEntries(): MorphMany
+    {
+        return $this->morphMany(LedgerEntry::class, 'source');
+    }
+
+    public function approve(): void
+    {
+        $this->status->transitionTo(Approved::class);
+    }
+
+    public function decline(): void
+    {
+        $this->status->transitionTo(Declined::class);
+    }
+
+    public function fail(): void
+    {
+        $this->status->transitionTo(Failed::class);
+    }
+
+    public function markProcessing(): void
+    {
+        $this->status->transitionTo(Processing::class);
+    }
+
+    public function markReview(): void
+    {
+        $this->status->transitionTo(Review::class);
+    }
+
+    /**
+     * Match the transactions on the given user's wallets.
+     *
+     * @param  Builder<self>  $builder
+     */
+    #[Scope]
+    protected function ownedBy(Builder $builder, Model $user): void
+    {
+        $builder->whereHas('wallet', fn (Builder $wallet): Builder => $wallet->where('user_id', $user->getKey()));
+    }
 
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeDeposit(Builder $builder): void
+    #[Scope]
+    protected function ofType(Builder $builder, TransactionTypeEnum $transactionType): void
+    {
+        $builder->where('transaction_type', $transactionType);
+    }
+
+    /**
+     * @param  Builder<self>  $builder
+     */
+    #[Scope]
+    protected function deposit(Builder $builder): void
     {
         $builder->where('transaction_type', TransactionTypeEnum::Deposit);
     }
@@ -97,7 +194,8 @@ final class Transaction extends Model implements ShouldLogActivity
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeWithdrawal(Builder $builder): void
+    #[Scope]
+    protected function withdrawal(Builder $builder): void
     {
         $builder->where('transaction_type', TransactionTypeEnum::Withdrawal);
     }
@@ -105,7 +203,8 @@ final class Transaction extends Model implements ShouldLogActivity
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeCommission(Builder $builder): void
+    #[Scope]
+    protected function commission(Builder $builder): void
     {
         $builder->where('transaction_type', TransactionTypeEnum::Commission);
     }
@@ -113,7 +212,8 @@ final class Transaction extends Model implements ShouldLogActivity
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeBonus(Builder $builder): void
+    #[Scope]
+    protected function bonus(Builder $builder): void
     {
         $builder->where('transaction_type', TransactionTypeEnum::Bonus);
     }
@@ -121,7 +221,8 @@ final class Transaction extends Model implements ShouldLogActivity
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeTransfer(Builder $builder): void
+    #[Scope]
+    protected function transfer(Builder $builder): void
     {
         $builder->where('transaction_type', TransactionTypeEnum::Transfer);
     }
@@ -129,55 +230,83 @@ final class Transaction extends Model implements ShouldLogActivity
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeApproved(Builder $builder): void
+    #[Scope]
+    protected function approved(Builder $builder): void
     {
-        $builder->where('status', TransactionStatusEnum::Approved);
+        $builder->whereState('status', Approved::class);
     }
 
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeDeclined(Builder $builder): void
+    #[Scope]
+    protected function declined(Builder $builder): void
     {
-        $builder->where('status', TransactionStatusEnum::Declined);
+        $builder->whereState('status', Declined::class);
     }
 
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeFailed(Builder $builder): void
+    #[Scope]
+    protected function failed(Builder $builder): void
     {
-        $builder->where('status', TransactionStatusEnum::Failed);
+        $builder->whereState('status', Failed::class);
     }
 
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopePending(Builder $builder): void
+    #[Scope]
+    protected function pending(Builder $builder): void
     {
-        $builder->where('status', TransactionStatusEnum::Pending);
+        $builder->whereState('status', Pending::class);
     }
 
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeReview(Builder $builder): void
+    #[Scope]
+    protected function review(Builder $builder): void
     {
-        $builder->where('status', TransactionStatusEnum::Review);
+        $builder->whereState('status', Review::class);
     }
 
     /**
      * @param  Builder<self>  $builder
      */
-    public function scopeProcessing(Builder $builder): void
+    #[Scope]
+    protected function processing(Builder $builder): void
     {
-        $builder->where('status', TransactionStatusEnum::Processing);
+        $builder->whereState('status', Processing::class);
+    }
+
+    protected function tagType(): string
+    {
+        return self::TAG_TYPE;
     }
 
     protected static function booted(): void
     {
         self::creating(function (self $transaction): void {
-            $transaction->token = TransactionService::generateToken();
+            if (blank($transaction->token)) {
+                $transaction->token = self::generateToken();
+            }
         });
+    }
+
+    /**
+     * Generate a digits-only token without zeros, so it is easy to read aloud.
+     */
+    private static function generateToken(): string
+    {
+        $maxIndex = mb_strlen(self::TOKEN_CHARACTERS) - 1;
+        $token = '';
+
+        for ($i = 0; $i < self::TOKEN_LENGTH; $i++) {
+            $token .= self::TOKEN_CHARACTERS[random_int(0, $maxIndex)];
+        }
+
+        return $token;
     }
 }

@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets;
 
+use Filament\Support\Icons\Heroicon;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
 use Flowframe\Trend\Trend;
-use Flowframe\Trend\TrendValue;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Number;
-use Misaf\VendraTransaction\Models\Transaction;
+use Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets\Concerns\MapsTrendChart;
+use Misaf\VendraTransaction\Filament\Clusters\Resources\Transactions\Widgets\Concerns\QueriesRecordTransactions;
 
 final class TransactionWithdrawalOverviewWidget extends StatsOverviewWidget
 {
+    use MapsTrendChart;
+    use QueriesRecordTransactions;
+
     public ?Model $record = null;
 
     /**
@@ -23,6 +26,8 @@ final class TransactionWithdrawalOverviewWidget extends StatsOverviewWidget
     protected int|string|array $columnSpan = [
         'sm' => 1,
     ];
+
+    protected ?string $pollingInterval = null;
 
     protected function getColumns(): int
     {
@@ -49,21 +54,18 @@ final class TransactionWithdrawalOverviewWidget extends StatsOverviewWidget
         $startOfWeek = now()->startOfWeek(6);
         $endOfWeek = now()->endOfWeek();
 
-        $withdrawalTransactionStats = Trend::query(Transaction::query()->withdrawal()->approved()
-            ->when($this->record, fn(Builder $builder) => $builder->where('user_id', $this->record->id)))
+        $withdrawalTransactionStats = Trend::query($this->transactions()->withdrawal()->approved())
             ->between($startOfWeek, $endOfWeek)
             ->perDay()
             ->sum('amount');
 
-        $totalWithdrawalAmount = (int) Transaction::query()->withdrawal()->approved()
-            ->when($this->record, fn(Builder $builder) => $builder->where('user_id', $this->record->id))
-            ->sum('amount');
+        $totalWithdrawalAmount = (int) $this->transactions()->withdrawal()->approved()->sum('amount');
 
         $transactionWithdrawal = Stat::make('withdrawal_transaction_stats', Number::format($totalWithdrawalAmount))
             ->label(__('vendra-transaction::widgets.withdrawal_transaction_stats'))
             ->description(__('vendra-transaction::widgets.withdrawal_transaction_stats_description'))
-            ->descriptionIcon('heroicon-m-arrow-trending-up')
-            ->chart($withdrawalTransactionStats->map(fn(TrendValue $value) => $value->aggregate)->toArray())
+            ->descriptionIcon(Heroicon::ArrowTrendingUp)
+            ->chart($this->chartValues($withdrawalTransactionStats))
             ->color('primary');
 
         return [$transactionWithdrawal];

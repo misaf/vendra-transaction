@@ -4,25 +4,21 @@ declare(strict_types=1);
 
 namespace Misaf\VendraTransaction\Filament\Widgets;
 
-use Filament\Tables\Columns\SpatieTagsColumn;
+use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Filament\Widgets\TableWidget as BaseWidget;
-use Illuminate\Support\Str;
+use Illuminate\Database\Eloquent\Builder;
+use Misaf\VendraSupport\Filament\Tables\Columns\CreatedAtColumn;
 use Misaf\VendraTransaction\Models\Transaction;
+use Misaf\VendraTransaction\States\TransactionState;
+use Misaf\VendraTransaction\Support\TransactionUsers;
 
 final class LatestTransactionTableWidget extends BaseWidget
 {
-    protected static ?int $sort = 7;
+    protected static ?int $sort = 3;
 
-    /**
-     * @var int|string|array<string, int|null>
-     */
-    protected int|string|array $columnSpan = [
-        'sm' => 1,
-        'md' => 2,
-        'lg' => 4,
-    ];
+    protected int|string|array $columnSpan = 'full';
 
     protected function getColumns(): int
     {
@@ -42,51 +38,39 @@ final class LatestTransactionTableWidget extends BaseWidget
     public function table(Table $table): Table
     {
         return $table
-            ->heading(__('vendra-transaction::widgets.latest_transaction_table'))
-            ->query(Transaction::take(10))
+            ->heading(__('vendra-transaction::widgets.recent_transaction_table'))
+            ->query(fn (): Builder => Transaction::query()->with(['wallet.user']))
             ->columns([
-                TextColumn::make('transactionGateway.name')
-                    ->label(__('vendra-transaction::navigation.transaction_gateway')),
+                TextColumn::make('token')
+                    ->extraCellAttributes(['dir' => 'ltr'])
+                    ->fontFamily('mono')
+                    ->label(__('vendra-transaction::attributes.token'))
+                    ->icon(Heroicon::Key)
+                    ->limit(12),
+
+                TextColumn::make('wallet.user')
+                    ->label(__('vendra-transaction::attributes.user'))
+                    ->state(fn (Transaction $record): string => TransactionUsers::label($record->wallet?->user, $record->wallet?->user_id)),
 
                 TextColumn::make('transaction_type')
                     ->badge()
-                    ->label(__('vendra-transaction::attributes.transaction_type')),
-
-                TextColumn::make('user.username')
-                    ->label(__('vendra-user::attributes.username')),
-
-                TextColumn::make('token')
-                    ->alignCenter()
-                    ->copyable()
-                    ->copyMessage(__('vendra-transaction::messages.token_copied'))
-                    ->copyMessageDuration(1500)
-                    ->extraCellAttributes(['dir' => 'ltr'])
-                    ->formatStateUsing(function (string $state): string {
-                        return Str::of($state)->split(4)->implode(' ');
-                    })
-                    ->label(__('vendra-transaction::attributes.token')),
+                    ->label(__('vendra-transaction::attributes.transaction_type'))
+                    ->icon(Heroicon::Tag),
 
                 TextColumn::make('amount')
-                    ->alignCenter()
-                    ->copyable()
-                    ->copyMessage(__('vendra-transaction::messages.amount_copied'))
-                    ->copyMessageDuration(1500)
                     ->extraCellAttributes(['dir' => 'ltr'])
                     ->label(__('vendra-transaction::attributes.amount'))
-                    ->numeric(locale: 'en', maxDecimalPlaces: 0),
+                    ->numeric(),
 
                 TextColumn::make('status')
-                    ->alignStart()
+                    ->badge()
+                    ->color(fn (TransactionState $state): array => $state->getColor())
+                    ->formatStateUsing(fn (TransactionState $state): string => $state->getLabel())
                     ->label(__('vendra-transaction::attributes.status')),
 
-                SpatieTagsColumn::make('tags')
-                    ->label(__('vendra-tagger::navigation.tag')),
-
-                TextColumn::make('created_at')
-                    ->label(__('vendra-transaction::attributes.status')),
+                CreatedAtColumn::make(),
             ])
-            ->paginated(false)
-            ->searchable(false)
-            ->poll('10s');
+            ->defaultSort(column: 'id', direction: 'desc')
+            ->paginationPageOptions([5]);
     }
 }
